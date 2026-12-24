@@ -537,6 +537,7 @@ const tab = (page, label) => page.evaluate(l => {
   dialogs.length = 0;
   await upload(page, 'fileMember', 'export.csv', roster(['S1', 'S2', 'S3', 'S4', 'N1']));       // 파일명에 날짜 없음 → 수정일
   await page.waitForFunction(() => !window.__LMS_APP.memberMeta.legacy && window.__LMS_APP.formerPool.length === 2);
+  for (let i = 0; i < 50 && !dialogs.length; i++) await page.waitForTimeout(100);   // 알림은 저장이 끝난 뒤 뜬다
   ok('최신 명단을 올리면 저장돼 있던 합친 명단에서 Q1·Q2를 퇴사자로 자동 분류', (await page.evaluate(() => window.__LMS_APP.formerPool.map(r => r.ID + ':' + (r.최종확인 || '미상')).sort().join())) === 'Q1:미상,Q2:미상' && dialogs.some(d => /최신 명단을 반영했습니다/.test(d)), dialogs.join(' / '));
   await page.waitForFunction(() => window.__LMS_APP.result && window.__LMS_APP.result.kpi.퇴사자 === 2);
   ok('이전 후 현원 KPI(대상 5 · 이수 3)', (await kp13()) === '5,3,2,1,1', await kp13());
@@ -548,7 +549,7 @@ const tab = (page, label) => page.evaluate(l => {
 
   group('F-15  새 명단에서 소속만 지워진 이수자 (ver12)');
   await page.evaluate(() => { delete window.__LMS_APP.config.basis; });                         // 기본값(현원 + 퇴사자)으로
-  const kp15 = () => page.evaluate(() => { const k = window.__LMS_APP.result.kpi; return [k.대상자, k.이수자, k.소속복원대상자, k.소속복원이수자, k.이수후제외].join(); });
+  const kp15 = () => page.evaluate(() => { const k = window.__LMS_APP.result.kpi; return [k.대상자, k.이수자, k.소속복원대상자, k.소속복원이수자, k.이수후상태변경].join(); });
   await upload(page, 'fileMember', '회원명단_20261006.csv', roster(['S1', 'S2', 'S4']));
   await page.waitForFunction(() => window.__LMS_APP.result && window.__LMS_APP.result.kpi.대상자 === 3);
   ok('바뀌기 전: 대상 3 · 이수 3', (await kp15()) === '3,3,0,0,0', await kp15());
@@ -559,12 +560,21 @@ const tab = (page, label) => page.evaluate(l => {
     return r;
   })));
   await page.waitForFunction(() => window.__LMS_APP.result && window.__LMS_APP.result.kpi.소속복원대상자 === 1);
-  ok('소속이 지워진 S1은 계속 이수자, 휴면 S4는 사유와 함께 분리', (await kp15()) === '2,2,1,1,1', await kp15());
+  ok('소속이 지워진 S1과 이수 후 휴면이 된 S4 모두 계속 이수자', (await kp15()) === '3,3,1,1,1', await kp15());
   await tab(page, '요약'); await page.waitForTimeout(400);
   const n15 = await page.evaluate(() => [...document.querySelectorAll('#content .note')].map(n => n.textContent).join(' ') + [...document.querySelectorAll('.basisbar .seg.on')].map(b => b.textContent).join());
-  ok('요약 안내 + 기본 집계 대상 = 현원 + 퇴사자', /비어 있는 교육대상자 1명\(이수 1명\)/.test(n15) && /집계에서 빠진 사람: 1명/.test(n15) && /현원 \+ 퇴사자$/.test(n15), n15);
+  ok('요약 안내 + 기본 집계 대상 = 현원 + 퇴사자', /비어 있는 교육대상자 1명\(이수 1명\)/.test(n15) && /바뀐 1명은 대상자와 이수자에 포함/.test(n15) && /현원 \+ 퇴사자$/.test(n15), n15);
   await tab(page, '데이터 점검'); await page.waitForTimeout(400);
-  ok('이수했지만 빠진 사람 명단에 S4와 사유', await page.evaluate(() => /상태=휴면.*S4/.test(document.getElementById('doneExcludedCard').textContent)));
+  ok('이수 후 상태변경 명단에 S4와 바뀐 내용', await page.evaluate(() => /상태=휴면.*S4/.test(document.getElementById('statusChangedCard').textContent)));
+
+  await tab(page, '이수자·미이수자'); await page.waitForTimeout(400);
+  await page.evaluate(() => { const s = [...document.querySelectorAll('#content select')][0]; s.value = '상태변경'; s.dispatchEvent(new Event('change')); });
+  await page.waitForTimeout(300);
+  ok('명단에서 상태변경만 보기 → S4', await page.evaluate(() => { const r = [...document.querySelectorAll('#content tbody tr')].map(t => t.textContent); return r.length === 1 && /S4/.test(r[0]) && /상태변경/.test(r[0]); }));
+  await tab(page, '요약'); await page.waitForTimeout(300);
+  await page.evaluate(() => [...document.querySelectorAll('.basisbar .seg')].find(b => b.dataset.basis === 'current').click());
+  await page.waitForFunction(() => window.__LMS_APP.result && window.__LMS_APP.result.kpi.집계기준 === 'current');
+  ok('현원 기준이면 S1·S4 모두 제외', (await kp15()) === '1,1,1,1,1', await kp15());
 
   group('D-15  원데이터 HTML 주입 방어');
   const memX = csv(MH, [[1, '서울', '강남구', '동', 'O1', '<img src=x onerror="window.__X1=1">', '<img src=x onerror="window.__X2=1">', 'W1', '생활지원사', '', '', '', '', '', '', 'N', 'Y', '신규자', '정상']]);

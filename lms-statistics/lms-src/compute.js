@@ -1,5 +1,5 @@
 /* =============================================================================
- *  배움터 LMS 직무교육 통계 - 계산 엔진 (compute.js)  ver12
+ *  배움터 LMS 직무교육 통계 - 계산 엔진 (compute.js)  ver13
  *  순수 함수 모듈. 브라우저(window.LMS)·Web Worker·Node 모두에서 동작.
  *  입력: memberRows[], studentRows[]  (각 행은 한글 컬럼명을 key로 갖는 객체)
  *  UI 의존 없음 — 이 파일은 Worker에 그대로 실려 백그라운드에서 실행된다.
@@ -7,7 +7,7 @@
 (function (root) {
   'use strict';
 
-  var VERSION = 'ver12';
+  var VERSION = 'ver13';
 
   // 선택 과목별 차시 (계획서 '교육과목' 기준). 키는 정규화된 과목명.
   var DEFAULT_CHASI = {
@@ -292,41 +292,30 @@
     var ufKeys = Object.keys(uf);
     function passBase(m) { for (var k = 0; k < ufKeys.length; k++) { if (S(m[ufKeys[k]]) !== S(uf[ufKeys[k]])) return false; } return true; }
 
-    // [ver12] 조용히 빠지지 않도록, 교육 요건을 다 채운 사람이 명단 상태 때문에 제외되면 사유와 함께 남긴다.
-    function noteDoneExcluded(m) {
-      var id = S(m['ID']), o = perID.get(id), dir = normDirect(m['사용자유형']), career = S(m['교육구분']);
-      if (!o || !o.pil.has(career + '|' + dir)) return;
-      if (career === '경력자') {
-        var sum = 0, need = cfg.thresholds[dir] || 0;
-        if (isSenior(m['선임여부']) && dir === '생활지원사' && cfg.seniorThreshold != null && cfg.seniorThreshold !== '') need = +cfg.seniorThreshold || 0;
-        o.selDone.forEach(function (s) { sum += (chasi[s] || 0); });
-        if (sum < need) return;
-      }
-      var why = ufKeys.filter(function (k) { return S(m[k]) !== S(uf[k]); }).map(function (k) { return k + '=' + (S(m[k]) || '빈칸'); });
-      doneExcluded.push({
-        ID: id, 성명: S(m['성명']), 시도: S(m['시도']), 시군구: S(m['시군구']), 기관코드: S(m['기관코드']), 기관명: S(m['기관명']),
-        직군: S(m['사용자유형']), 경력: career, 상태: S(m['상태']), 교육대상여부: S(m['교육대상여부']), 제외사유: why.join(' · ')
-      });
-    }
+    // [ver13] 이수 요건을 채운 뒤 회원상태(중지·휴면·탈퇴 등)나 교육대상여부가 바뀐 사람은 이수자로 계속 센다.
+    //  요건을 채우지 못한 채 바뀐 사람은 종전대로 대상자가 아니다. 현재 교육대상이 아니므로 현원 기준에서는 뺀다.
+    function changeReason(m) { return ufKeys.filter(function (k) { return S(m[k]) !== S(uf[k]); }).map(function (k) { return k + '=' + (S(m[k]) || '빈칸'); }).join(' · '); }
 
     var persons = [];
     var notFoundInStudent = 0;  // 대상자인데 수강기록 전혀 없음
     var regionExcluded = 0;     // 교육대상이나 시도가 16개 외라서 제외된 인원
     var restoredTarget = 0, restoredDone = 0;   // [ver12] 소속을 수강기록으로 되살린 대상자·이수자
-    var doneExcluded = [];      // [ver12] 이수 요건을 채웠지만 명단의 상태·교육대상여부 때문에 집계에서 빠진 사람
+    var statusChanged = [];     // [ver13] 이수한 뒤 상태·교육대상여부가 바뀐 사람(이수자에 포함)
     var doneWithoutRound = 0;   // [ver9] 이수자인데 차수를 확인할 수 없는 인원(D-06)
 
     for (var j = 0; j < memberRows.length; j++) {
       var m = memberRows[j];
-      var former = isFormerRow(m), scoped = basisAll || !former;
-      if (!passBase(m)) { if (scoped) noteDoneExcluded(m); continue; }
-      if (allowed && !allowed.has(S(m['시도']))) { if (scoped) regionExcluded++; continue; }
+      var isBase = passBase(m);
+      var former = isFormerRow(m), scoped = basisAll || (!former && isBase);
+      if (allowed && !allowed.has(S(m['시도']))) { if (isBase && scoped) regionExcluded++; continue; }
       var mid = S(m['ID']);
       var ut = S(m['사용자유형']);
       var dir = normDirect(ut);
       var career = S(m['교육구분']); // 신규자/경력자
       var senior = isSenior(m['선임여부']);
       var o2 = perID.get(mid);
+      // [ver13] 배움터는 탈퇴하면 교육구분을 신규자로 되돌린다. 경력자 필수를 수료한 탈퇴자는 경력자로 판정한다.
+      if (S(m['상태']) === '탈퇴' && career === '신규자' && o2 && !o2.pil.has('신규자|' + dir) && o2.pil.has('경력자|' + dir)) career = '경력자';
       var hasRule = (dir === '생활지원사' || dir === '전담사회복지사') && (career === '신규자' || career === '경력자');
 
       // [ver9] 선임생활지원사 전용 기준차시(F-10). 미설정 시 생활지원사 기준을 그대로 쓴다.
@@ -369,7 +358,14 @@
         else if (!pilDone) reason = '필수 미수료';
         else if (selSum < need) reason = '선택 ' + selSum + '/' + need + '차시';
       }
-      if (hasRule && S(m['소속복원']) === 'Y') { restoredTarget++; if (이수) restoredDone++; }
+      if (!isBase) {   // [ver13] 상태가 바뀐 사람은 이수한 경우만 남긴다
+        if (!이수) continue;
+        statusChanged.push({
+          ID: mid, 성명: S(m['성명']), 시도: S(m['시도']), 시군구: S(m['시군구']), 기관코드: S(m['기관코드']), 기관명: S(m['기관명']),
+          직군: ut, 경력: career, 상태: S(m['상태']), 교육대상여부: S(m['교육대상여부']), 변경사유: changeReason(m)
+        });
+      }
+      if (isBase && hasRule && S(m['소속복원']) === 'Y') { restoredTarget++; if (이수) restoredDone++; }
       var approveWould = hasRule && (career === '신규자' ? true : (selSum >= need));
 
       // 필수과정 수료 차수/이수일자.
@@ -406,7 +402,7 @@
         변경완료과정: crossDone ? crossDone.과정명 : '', 변경완료경력: crossDone ? crossDone.경력 : '',
         변경완료수료일: crossDone ? crossDone.수료일 : '', 승인시이수: isPending ? approveWould : false,
         추천과목: 추천과목.map(function (x) { return x.과목 + '(' + x.차시 + ')'; }).join(' + '),
-        재직: !former, 재직구분: former ? '퇴사' : '재직', 최종확인: former ? S(m['최종확인']) : ''
+        재직: !former && isBase, 재직구분: !isBase ? '상태변경' : (former ? '퇴사' : '재직'), 변경사유: isBase ? '' : changeReason(m), 최종확인: former ? S(m['최종확인']) : ''
       });
       if (!o2 && scoped) notFoundInStudent++;
     }
@@ -555,13 +551,13 @@
       차수없는이수자: doneWithoutRound,
       점수미기재제외: blankScoreSkipped,
       // [ver11] 재직·퇴사 구분 — 집계 범위와 무관하게 항상 같은 값
-      소속복원대상자: restoredTarget, 소속복원이수자: restoredDone, 이수후제외: doneExcluded.length,
+      소속복원대상자: restoredTarget, 소속복원이수자: restoredDone, 이수후상태변경: statusChanged.length,
       집계기준: basisAll ? 'all' : 'current',
       현원대상자: persons.filter(function (p) { return p.기준정의 && p.재직; }).length,
       현원이수자: persons.filter(function (p) { return p.기준정의 && p.재직 && p.이수; }).length,
       퇴사자: countTrue(memberFormer),
-      퇴사대상자: persons.filter(function (p) { return p.기준정의 && !p.재직; }).length,
-      퇴사이수자: persons.filter(function (p) { return p.기준정의 && !p.재직 && p.이수; }).length
+      퇴사대상자: persons.filter(function (p) { return p.기준정의 && p.재직구분 === '퇴사'; }).length,
+      퇴사이수자: persons.filter(function (p) { return p.기준정의 && p.재직구분 === '퇴사' && p.이수; }).length
     };
 
     return {
@@ -580,14 +576,14 @@
       examNoShowRows: examNoShowRows,
       unknownChasi: unknownChasi,
       unknownIDs: unknownIDs,
-      doneExcluded: doneExcluded,
+      statusChanged: statusChanged,
       steps: universeSteps(memberRows, cfg),
       counts: { memberRows: memberRows.length, studentRows: studentRows.length, universe: persons.length }
     };
   }
 
   // [ver11] 대상자 산출 내역 — 명단 인원이 어느 조건에서 몇 명씩 빠져 대상자가 되는지(재직·퇴사 따로).
-  //  analyze()의 대상자 판정과 같은 순서·조건이므로 마지막 단계의 인원 = 대상자 수.
+  //  analyze()의 대상자 판정과 같은 순서·조건이므로 마지막 단계의 인원 = 대상자 수(이수 후 상태가 바뀐 사람은 별도로 더한다, ver13).
   function universeSteps(memberRows, cfg) {
     cfg = Object.assign({}, DEFAULT_CONFIG, cfg || {});
     var uf = cfg.universeFilter || {}, ufKeys = Object.keys(uf);

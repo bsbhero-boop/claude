@@ -213,7 +213,7 @@ table.rtable td.rsum{font-weight:700}
 <body>
 <header class="top">
   <div class="wrap">
-    <h1>배움터 직무교육 통계 대시보드 <span class="vertag" id="verTag">ver12</span></h1>
+    <h1>배움터 직무교육 통계 대시보드 <span class="vertag" id="verTag">ver13</span></h1>
     <div class="sub">노인맞춤돌봄서비스 종사자 직무교육 · 원데이터 업로드 → 자동 집계 (모든 처리는 브라우저 로컬에서만 수행, 외부 전송 없음)</div>
     <div class="statusbar" id="statusbar"></div>
   </div>
@@ -278,7 +278,7 @@ table.rtable td.rsum{font-weight:700}
 
 <!-- 계산 엔진 원본. 이 한 벌을 메인 스레드와 Web Worker가 함께 쓴다. -->
 <script type="text/plain" id="compute-src">/* =============================================================================
- *  배움터 LMS 직무교육 통계 - 계산 엔진 (compute.js)  ver12
+ *  배움터 LMS 직무교육 통계 - 계산 엔진 (compute.js)  ver13
  *  순수 함수 모듈. 브라우저(window.LMS)·Web Worker·Node 모두에서 동작.
  *  입력: memberRows[], studentRows[]  (각 행은 한글 컬럼명을 key로 갖는 객체)
  *  UI 의존 없음 — 이 파일은 Worker에 그대로 실려 백그라운드에서 실행된다.
@@ -286,7 +286,7 @@ table.rtable td.rsum{font-weight:700}
 (function (root) {
   'use strict';
 
-  var VERSION = 'ver12';
+  var VERSION = 'ver13';
 
   // 선택 과목별 차시 (계획서 '교육과목' 기준). 키는 정규화된 과목명.
   var DEFAULT_CHASI = {
@@ -571,41 +571,30 @@ table.rtable td.rsum{font-weight:700}
     var ufKeys = Object.keys(uf);
     function passBase(m) { for (var k = 0; k < ufKeys.length; k++) { if (S(m[ufKeys[k]]) !== S(uf[ufKeys[k]])) return false; } return true; }
 
-    // [ver12] 조용히 빠지지 않도록, 교육 요건을 다 채운 사람이 명단 상태 때문에 제외되면 사유와 함께 남긴다.
-    function noteDoneExcluded(m) {
-      var id = S(m['ID']), o = perID.get(id), dir = normDirect(m['사용자유형']), career = S(m['교육구분']);
-      if (!o || !o.pil.has(career + '|' + dir)) return;
-      if (career === '경력자') {
-        var sum = 0, need = cfg.thresholds[dir] || 0;
-        if (isSenior(m['선임여부']) && dir === '생활지원사' && cfg.seniorThreshold != null && cfg.seniorThreshold !== '') need = +cfg.seniorThreshold || 0;
-        o.selDone.forEach(function (s) { sum += (chasi[s] || 0); });
-        if (sum < need) return;
-      }
-      var why = ufKeys.filter(function (k) { return S(m[k]) !== S(uf[k]); }).map(function (k) { return k + '=' + (S(m[k]) || '빈칸'); });
-      doneExcluded.push({
-        ID: id, 성명: S(m['성명']), 시도: S(m['시도']), 시군구: S(m['시군구']), 기관코드: S(m['기관코드']), 기관명: S(m['기관명']),
-        직군: S(m['사용자유형']), 경력: career, 상태: S(m['상태']), 교육대상여부: S(m['교육대상여부']), 제외사유: why.join(' · ')
-      });
-    }
+    // [ver13] 이수 요건을 채운 뒤 회원상태(중지·휴면·탈퇴 등)나 교육대상여부가 바뀐 사람은 이수자로 계속 센다.
+    //  요건을 채우지 못한 채 바뀐 사람은 종전대로 대상자가 아니다. 현재 교육대상이 아니므로 현원 기준에서는 뺀다.
+    function changeReason(m) { return ufKeys.filter(function (k) { return S(m[k]) !== S(uf[k]); }).map(function (k) { return k + '=' + (S(m[k]) || '빈칸'); }).join(' · '); }
 
     var persons = [];
     var notFoundInStudent = 0;  // 대상자인데 수강기록 전혀 없음
     var regionExcluded = 0;     // 교육대상이나 시도가 16개 외라서 제외된 인원
     var restoredTarget = 0, restoredDone = 0;   // [ver12] 소속을 수강기록으로 되살린 대상자·이수자
-    var doneExcluded = [];      // [ver12] 이수 요건을 채웠지만 명단의 상태·교육대상여부 때문에 집계에서 빠진 사람
+    var statusChanged = [];     // [ver13] 이수한 뒤 상태·교육대상여부가 바뀐 사람(이수자에 포함)
     var doneWithoutRound = 0;   // [ver9] 이수자인데 차수를 확인할 수 없는 인원(D-06)
 
     for (var j = 0; j < memberRows.length; j++) {
       var m = memberRows[j];
-      var former = isFormerRow(m), scoped = basisAll || !former;
-      if (!passBase(m)) { if (scoped) noteDoneExcluded(m); continue; }
-      if (allowed && !allowed.has(S(m['시도']))) { if (scoped) regionExcluded++; continue; }
+      var isBase = passBase(m);
+      var former = isFormerRow(m), scoped = basisAll || (!former && isBase);
+      if (allowed && !allowed.has(S(m['시도']))) { if (isBase && scoped) regionExcluded++; continue; }
       var mid = S(m['ID']);
       var ut = S(m['사용자유형']);
       var dir = normDirect(ut);
       var career = S(m['교육구분']); // 신규자/경력자
       var senior = isSenior(m['선임여부']);
       var o2 = perID.get(mid);
+      // [ver13] 배움터는 탈퇴하면 교육구분을 신규자로 되돌린다. 경력자 필수를 수료한 탈퇴자는 경력자로 판정한다.
+      if (S(m['상태']) === '탈퇴' && career === '신규자' && o2 && !o2.pil.has('신규자|' + dir) && o2.pil.has('경력자|' + dir)) career = '경력자';
       var hasRule = (dir === '생활지원사' || dir === '전담사회복지사') && (career === '신규자' || career === '경력자');
 
       // [ver9] 선임생활지원사 전용 기준차시(F-10). 미설정 시 생활지원사 기준을 그대로 쓴다.
@@ -648,7 +637,14 @@ table.rtable td.rsum{font-weight:700}
         else if (!pilDone) reason = '필수 미수료';
         else if (selSum < need) reason = '선택 ' + selSum + '/' + need + '차시';
       }
-      if (hasRule && S(m['소속복원']) === 'Y') { restoredTarget++; if (이수) restoredDone++; }
+      if (!isBase) {   // [ver13] 상태가 바뀐 사람은 이수한 경우만 남긴다
+        if (!이수) continue;
+        statusChanged.push({
+          ID: mid, 성명: S(m['성명']), 시도: S(m['시도']), 시군구: S(m['시군구']), 기관코드: S(m['기관코드']), 기관명: S(m['기관명']),
+          직군: ut, 경력: career, 상태: S(m['상태']), 교육대상여부: S(m['교육대상여부']), 변경사유: changeReason(m)
+        });
+      }
+      if (isBase && hasRule && S(m['소속복원']) === 'Y') { restoredTarget++; if (이수) restoredDone++; }
       var approveWould = hasRule && (career === '신규자' ? true : (selSum >= need));
 
       // 필수과정 수료 차수/이수일자.
@@ -685,7 +681,7 @@ table.rtable td.rsum{font-weight:700}
         변경완료과정: crossDone ? crossDone.과정명 : '', 변경완료경력: crossDone ? crossDone.경력 : '',
         변경완료수료일: crossDone ? crossDone.수료일 : '', 승인시이수: isPending ? approveWould : false,
         추천과목: 추천과목.map(function (x) { return x.과목 + '(' + x.차시 + ')'; }).join(' + '),
-        재직: !former, 재직구분: former ? '퇴사' : '재직', 최종확인: former ? S(m['최종확인']) : ''
+        재직: !former && isBase, 재직구분: !isBase ? '상태변경' : (former ? '퇴사' : '재직'), 변경사유: isBase ? '' : changeReason(m), 최종확인: former ? S(m['최종확인']) : ''
       });
       if (!o2 && scoped) notFoundInStudent++;
     }
@@ -834,13 +830,13 @@ table.rtable td.rsum{font-weight:700}
       차수없는이수자: doneWithoutRound,
       점수미기재제외: blankScoreSkipped,
       // [ver11] 재직·퇴사 구분 — 집계 범위와 무관하게 항상 같은 값
-      소속복원대상자: restoredTarget, 소속복원이수자: restoredDone, 이수후제외: doneExcluded.length,
+      소속복원대상자: restoredTarget, 소속복원이수자: restoredDone, 이수후상태변경: statusChanged.length,
       집계기준: basisAll ? 'all' : 'current',
       현원대상자: persons.filter(function (p) { return p.기준정의 && p.재직; }).length,
       현원이수자: persons.filter(function (p) { return p.기준정의 && p.재직 && p.이수; }).length,
       퇴사자: countTrue(memberFormer),
-      퇴사대상자: persons.filter(function (p) { return p.기준정의 && !p.재직; }).length,
-      퇴사이수자: persons.filter(function (p) { return p.기준정의 && !p.재직 && p.이수; }).length
+      퇴사대상자: persons.filter(function (p) { return p.기준정의 && p.재직구분 === '퇴사'; }).length,
+      퇴사이수자: persons.filter(function (p) { return p.기준정의 && p.재직구분 === '퇴사' && p.이수; }).length
     };
 
     return {
@@ -859,14 +855,14 @@ table.rtable td.rsum{font-weight:700}
       examNoShowRows: examNoShowRows,
       unknownChasi: unknownChasi,
       unknownIDs: unknownIDs,
-      doneExcluded: doneExcluded,
+      statusChanged: statusChanged,
       steps: universeSteps(memberRows, cfg),
       counts: { memberRows: memberRows.length, studentRows: studentRows.length, universe: persons.length }
     };
   }
 
   // [ver11] 대상자 산출 내역 — 명단 인원이 어느 조건에서 몇 명씩 빠져 대상자가 되는지(재직·퇴사 따로).
-  //  analyze()의 대상자 판정과 같은 순서·조건이므로 마지막 단계의 인원 = 대상자 수.
+  //  analyze()의 대상자 판정과 같은 순서·조건이므로 마지막 단계의 인원 = 대상자 수(이수 후 상태가 바뀐 사람은 별도로 더한다, ver13).
   function universeSteps(memberRows, cfg) {
     cfg = Object.assign({}, DEFAULT_CONFIG, cfg || {});
     var uf = cfg.universeFilter || {}, ufKeys = Object.keys(uf);
@@ -1272,7 +1268,7 @@ table.rtable td.rsum{font-weight:700}
 (function () {
   'use strict';
 
-  var VERSION = 'ver12';
+  var VERSION = 'ver13';
 
   var $ = function (s, r) { return (r || document).querySelector(s); };
   var el = function (t, a, h) { var e = document.createElement(t); if (a) for (var k in a) { if (k === 'class') e.className = a[k]; else if (k === 'html') e.innerHTML = a[k]; else e.setAttribute(k, a[k]); } if (h != null) e.textContent = h; return e; };
@@ -1932,7 +1928,8 @@ table.rtable td.rsum{font-weight:700}
   function renderSummary(c) {
     var k = state.result.kpi, cfg = state.config;
     // [ver11] 집계 대상 — 퇴사자(소속이 지워졌거나 이전 명단에만 있는 사람)가 있을 때만 고를 수 있다.
-    if (k.퇴사자) {
+    var hasNon = !!(k.퇴사자 || k.이수후상태변경);   // [ver13]
+    if (hasNon) {
       var bb = el('div', { class: 'toolbar basisbar' });
       bb.appendChild(el('span', { class: 'hint' }, '집계 대상:'));
       var segs = el('span', { class: 'segs' });
@@ -1943,10 +1940,11 @@ table.rtable td.rsum{font-weight:700}
         segs.appendChild(b);
       });
       bb.appendChild(segs);
-      bb.appendChild(el('span', { class: 'hint' }, '퇴사자 = 최신 명단에서 소속(시도·기관)이 비었거나 명단에서 빠진 사람 · 교육대상 ' + fmt(k.퇴사대상자) + '명(이수 ' + fmt(k.퇴사이수자) + '명)'));
+      bb.appendChild(el('span', { class: 'hint' }, '퇴사자 = 최신 명단에서 소속(시도·기관)이 비었거나 명단에서 빠진 사람 · 교육대상 ' + fmt(k.퇴사대상자) + '명(이수 ' + fmt(k.퇴사이수자) + '명)' +
+        (k.이수후상태변경 ? ' · 이수 후 상태변경 ' + fmt(k.이수후상태변경) + '명도 함께 ' + (basisAll() ? '포함' : '제외') : '')));
       c.appendChild(bb);
     }
-    var tag = k.퇴사자 ? (basisAll() ? '(현원+퇴사자)' : '(현원)') : '';
+    var tag = hasNon ? (basisAll() ? '(현원+퇴사자)' : '(현원)') : '';
     var kp = el('div', { class: 'kpis' });
     kp.appendChild(kpiCard('교육대상자' + tag, fmt(k.대상자) + '<small>명</small>', 'accent'));
     kp.appendChild(kpiCard('이수자', fmt(k.이수자) + '<small>명</small>', 'good'));
@@ -1954,6 +1952,7 @@ table.rtable td.rsum{font-weight:700}
     kp.appendChild(kpiCard('전체 이수율', pct(k.이수율), 'accent'));
     kp.appendChild(kpiCard('재응시 필요(미응시)', fmt(k.재응시필요인원) + '<small>명</small>', 'warn', '진도' + cfg.examNoShow.progressGte + '·점수' + cfg.examNoShow.scoreLte));
     if (k.퇴사자) kp.appendChild(kpiCard('퇴사자(소속 없음)', fmt(k.퇴사대상자) + '<small>명</small>', '', '이수 ' + fmt(k.퇴사이수자) + '명'));
+    if (k.이수후상태변경) kp.appendChild(kpiCard('이수 후 상태변경', fmt(k.이수후상태변경) + '<small>명</small>', '', '중지·휴면·탈퇴 등'));
     c.appendChild(kp);
     if (state.memberMeta && state.memberMeta.legacy) note(c, '<b>퇴사자 구분 기능</b>이 추가되었습니다. 지금 저장된 회원정보는 이전 버전에서 올린 명단이라 기준일을 알 수 없습니다(직접 합친 명단일 수 있음). ' +
       '배움터에서 받은 <b>최신 회원명단</b>을 <b>[최신 명단 올리기]</b>로 올리면, 저장된 명단 가운데 최신 명단에 없는 사람이 <b>자동으로 퇴사자로 분류</b>됩니다.', 'warnnote');
@@ -1972,14 +1971,14 @@ table.rtable td.rsum{font-weight:700}
     if (cfg.seniorThreshold != null && cfg.seniorThreshold !== '') thr += ' · 선임생활지원사 ' + cfg.seniorThreshold;
     var changed = JSON.stringify(cfg.thresholds) !== JSON.stringify(LMS.DEFAULT_CONFIG.thresholds) ||
       (cfg.allowedSido || []).join() !== LMS.DEFAULT_SIDO.join() || (cfg.seniorThreshold != null && cfg.seniorThreshold !== '');
-    note(c, (k.퇴사자 ? '집계 대상: <b>' + esc(basisLabel()) + '</b>' + (basisAll() ? '' : ' — 퇴사자 ' + fmt(k.퇴사대상자) + '명 제외') + ' · ' : '') + '집계 기준: <b>' + (cfg.allowedSido || []).length + '개 시도</b>(' + esc((cfg.allowedSido || []).join(', ')) + ') · 교육대상여부 <b>' + esc(cfg.universeFilter['교육대상여부']) + '</b> · 회원상태 <b>' + esc(cfg.universeFilter['상태']) + '</b>인 <b>생활지원사·전담사회복지사</b> 대상. ' +
+    note(c, (hasNon ? '집계 대상: <b>' + esc(basisLabel()) + '</b>' + (basisAll() ? '' : ' — 퇴사자 ' + fmt(k.퇴사대상자) + '명' + (k.이수후상태변경 ? ' · 이수 후 상태변경 ' + fmt(k.이수후상태변경) + '명' : '') + ' 제외') + ' · ' : '') + '집계 기준: <b>' + (cfg.allowedSido || []).length + '개 시도</b>(' + esc((cfg.allowedSido || []).join(', ')) + ') · 교육대상여부 <b>' + esc(cfg.universeFilter['교육대상여부']) + '</b> · 회원상태 <b>' + esc(cfg.universeFilter['상태']) + '</b>인 <b>생활지원사·전담사회복지사</b> 대상. ' +
       '신규자=필수 수료 / 경력자=필수 수료+선택 차시(' + esc(thr) + '차시) 충족 시 <b>이수</b>. 수강취소 ' + fmt(k.수강취소제외) + '건 제외. ' +
       (k.기준미정의대상 ? '이수기준 미정의(중간관리자/기타 등) ' + fmt(k.기준미정의대상) + '명은 별도 분류. ' : '') +
       (changed ? '<b class="warntxt">※ 기본값에서 변경된 설정이 적용 중입니다.</b>' : ''), 'info');
 
-    // [ver12] 소속이 지워진 사람 / 이수했지만 명단 상태로 빠진 사람
+    // [ver12] 소속이 지워진 사람 / [ver13] 이수한 뒤 상태가 바뀐 사람
     if (k.소속복원대상자) note(c, '최신 명단에 시도·기관이 <b>비어 있는</b> 교육대상자 <b>' + fmt(k.소속복원대상자) + '명</b>(이수 ' + fmt(k.소속복원이수자) + '명)은 수강기록에 남은 소속으로 집계합니다' + (basisAll() ? '.' : ' — 지금은 현원 기준이라 빠져 있습니다.'), 'info');
-    if (k.이수후제외) note(c, '이수 요건을 채웠지만 회원상태(중지·휴면·탈퇴)나 교육대상여부 때문에 집계에서 빠진 사람: <b>' + fmt(k.이수후제외) + '명</b> — <b>데이터 점검</b> 탭에서 사유와 명단을 확인하세요.');
+    if (k.이수후상태변경) note(c, '이수한 뒤 회원상태(중지·휴면·탈퇴)나 교육대상여부가 바뀐 <b>' + fmt(k.이수후상태변경) + '명</b>은 ' + (basisAll() ? '대상자와 이수자에 <b>포함</b>했습니다.' : '지금은 현원 기준이라 빠져 있습니다.') + ' 명단은 <b>데이터 점검</b> 탭에 있습니다.', 'info');
 
     // 예외 인원 안내
     if (k.지역외제외) note(c, '대상 시도 밖(중앙·미상 등)이라 통계에서 제외된 교육대상 인원: <b>' + fmt(k.지역외제외) + '명</b>' + (k.지역외수강행 ? ' · 관련 수강 행 ' + fmt(k.지역외수강행) + '건' : '') + ' (대상 시도는 설정에서 변경 가능).');
@@ -2052,6 +2051,8 @@ table.rtable td.rsum{font-weight:700}
   /* ---------- 집계 대상 (ver11) --------------------------------------- */
   // 'current' = 현원(최신 명단)만, 'all' = 현원 + 퇴사자. 계산 엔진도 같은 값으로 집계한다.
   function basisAll() { return state.config.basis !== 'current'; }
+  // [ver13] 재직구분 표시: 재직 / 퇴사 / 상태변경(이수한 뒤 중지·휴면·탈퇴 등)
+  function empPill(v) { return v === '퇴사' || v === '상태변경' ? '<span class="pill n">' + v + '</span>' : '재직'; }
   function inBasis(p) { return basisAll() || p.재직 !== false; }
   function basisLabel() {
     var mm = state.memberMeta || {}, d = mm.legacy ? '기준일 미상' : (mm.기준일 || '기준일 미상');
@@ -2170,11 +2171,15 @@ table.rtable td.rsum{font-weight:700}
     var outside = allDone - tbl.total.합계;
     note(card, '지정 차수: <b>' + esc(specLabel) + '</b> · 이수자 <b>' + fmt(tbl.total.합계) + '명</b>' +
       (outside > 0 ? ' <span class="muted">(지정하지 않은 차수의 이수자 ' + fmt(outside) + '명은 제외)</span>' : '') +
-      (res.kpi.퇴사자 ? ' · 집계 대상: <b>' + esc(basisLabel()) + '</b>' : ''), 'info');
+      (res.kpi.퇴사자 || res.kpi.이수후상태변경 ? ' · 집계 대상: <b>' + esc(basisLabel()) + '</b>' : ''), 'info');
 
     // [ver11] 퇴사자: 현원 기준이면 몇 명이 빠졌는지, 포함 기준이면 합계 중 몇 명인지 알린다.
+    if (res.kpi.이수후상태변경) {   // [ver13]
+      var sm = (res.persons || []).filter(function (p) { return p.기준정의 && p.재직구분 === '상태변경' && p.이수 && test(p); }).length;
+      if (sm) note(card, (basisAll() ? '합계 중 <b>이수 후 상태변경 ' + fmt(sm) + '명</b>이 포함되어 있습니다.' : '지정 차수에 이수한 뒤 <b>상태가 바뀐 ' + fmt(sm) + '명</b>은 빠져 있습니다.') + ' (중지·휴면·탈퇴 등)');
+    }
     if (res.kpi.퇴사자) {
-      var fm = (res.persons || []).filter(function (p) { return p.기준정의 && !p.재직 && p.이수 && test(p); }).length;
+      var fm = (res.persons || []).filter(function (p) { return p.기준정의 && p.재직구분 === '퇴사' && p.이수 && test(p); }).length;
       if (fm) note(card, basisAll() ? '합계 중 <b>퇴사자 ' + fmt(fm) + '명</b>이 포함되어 있습니다.' : '지정 차수에 이수한 <b>퇴사자 ' + fmt(fm) + '명</b>은 빠져 있습니다(요약 상단에서 “현원 + 퇴사자”를 고르면 포함).');
     }
     // 경력자는 필수만 끝내고 선택이 남은 사람이 표에서 빠진다 — LMS 수료 인원과 맞춰 볼 때 혼동하지 않도록 알린다.
@@ -2489,7 +2494,7 @@ table.rtable td.rsum{font-weight:700}
     card.appendChild(h);
     var holder = el('div', { id: 'stepsTable' }); card.appendChild(holder);
     dataTable(holder, cols, srows, { pageSize: 20, sortKey: null });
-    note(card, '시스템의 교육대상 실인원과 다르면 <b>현원 열에서 어느 단계에서 차이가 나는지</b> 확인하세요. 마지막 단계가 이 도구의 대상자(현원)이며, 중간에 빠지는 인원은 상태가 정상이 아니거나 대상 시도 밖이거나 이수기준이 정의되지 않은 직군(중간관리자 등)입니다.', 'info');
+    note(card, '시스템의 교육대상 실인원과 다르면 <b>현원 열에서 어느 단계에서 차이가 나는지</b> 확인하세요. 마지막 단계가 이 도구의 대상자이고, 요약의 현원+퇴사자 대상자는 현원·퇴사자 합에 <b>이수 후 상태변경 ' + fmt((state.result && state.result.kpi.이수후상태변경) || 0) + '명</b>을 더한 값입니다. 중간에 빠지는 인원은 상태가 정상이 아니거나 대상 시도 밖이거나 이수기준이 정의되지 않은 직군(중간관리자 등)입니다.', 'info');
     return card;
   }
 
@@ -2522,21 +2527,21 @@ table.rtable td.rsum{font-weight:700}
       c.appendChild(card0);
     }
 
-    // [ver12] 이수 요건을 채웠지만 명단 상태 때문에 집계에서 빠진 사람
-    var dex = (state.result && state.result.doneExcluded) || [];
+    // [ver13] 이수한 뒤 회원상태·교육대상여부가 바뀐 사람 — 이수자에 포함
+    var dex = (state.result && state.result.statusChanged) || [];
     if (dex.length) {
-      var cx = el('div', { class: 'card', id: 'doneExcludedCard' });
+      var cx = el('div', { class: 'card', id: 'statusChangedCard' });
       var xcols = [
-        { key: '제외사유', label: '제외 사유', render: txt }, { key: 'ID', label: 'ID', render: txt }, { key: '성명', label: '성명', render: txt },
+        { key: '변경사유', label: '바뀐 내용', render: txt }, { key: 'ID', label: 'ID', render: txt }, { key: '성명', label: '성명', render: txt },
         { key: '시도', label: '시도', render: txt }, { key: '시군구', label: '시군구', render: txt }, { key: '기관명', label: '수행기관', render: txt },
         { key: '기관코드', label: '기관코드', render: txt }, { key: '직군', label: '직급', render: txt }, { key: '경력', label: '경력', render: txt },
         { key: '상태', label: '회원상태', render: txt }, { key: '교육대상여부', label: '교육대상여부', render: txt }
       ];
       var hx = el('div', { class: 'head' });
-      hx.appendChild(el('div', { html: '<h2>이수했지만 집계에서 빠진 사람 (' + fmt(dex.length) + '명)</h2><p class="desc">교육 요건은 모두 채웠으나 회원명단의 상태(중지·휴면·탈퇴)나 교육대상여부가 바뀌어 대상자에서 빠진 사람입니다. 이수 인원이 예전보다 줄었다면 이 명단부터 보세요.</p>' }));
-      hx.appendChild(expBtn(dex, xcols, '이수했지만_집계제외_명단.xlsx'));
+      hx.appendChild(el('div', { html: '<h2>이수 후 상태가 바뀐 사람 (' + fmt(dex.length) + '명)</h2><p class="desc">교육 요건을 모두 채운 뒤 회원상태(중지·휴면·탈퇴)나 교육대상여부가 바뀐 사람입니다. 현원 + 퇴사자 기준에서는 대상자와 이수자에 포함하고, 현원 기준에서는 뺍니다.</p>' }));
+      hx.appendChild(expBtn(dex, xcols, '이수후_상태변경_명단.xlsx'));
       cx.appendChild(hx);
-      dataTable(cx, xcols, dex, { pageSize: 10, sortKey: '제외사유' });
+      dataTable(cx, xcols, dex, { pageSize: 10, sortKey: '변경사유' });
       c.appendChild(cx);
     }
 
@@ -2715,10 +2720,10 @@ table.rtable td.rsum{font-weight:700}
     var card = el('div', { class: 'card' });
     var cols = personListCols();
     // [ver11] 퇴사자가 있으면 재직구분 열과 필터를 붙인다(기본값은 요약의 집계 대상과 같게).
-    var hasFormer = !!k.퇴사자;
-    if (hasFormer) cols = cols.concat([{ key: '재직구분', label: '재직구분', render: function (v) { return v === '퇴사' ? '<span class="pill n">퇴사</span>' : '재직'; }, exp: function (v) { return v; } },
-      { key: '최종확인', label: '명단 최종확인', render: function (v, r) { return r.재직 === false ? esc(v || '미상') : '-'; }, exp: function (v, r) { return r.재직 === false ? (v || '') : ''; } }]);
-    var fb = filterBar({ searchKey: 1, searchLabel: '검색(ID·성명·기관)', searchPlaceholder: '예: 홍길동' }, (hasFormer ? [{ key: '재직', label: '재직구분', options: ['재직', '퇴사'] }] : []).concat([
+    var hasFormer = !!(k.퇴사자 || k.이수후상태변경);
+    if (hasFormer) cols = cols.concat([{ key: '재직구분', label: '재직구분', render: empPill, exp: function (v) { return v; } },
+      { key: '최종확인', label: '명단 최종확인', render: function (v, r) { return r.재직구분 === '퇴사' ? esc(v || '미상') : '-'; }, exp: function (v, r) { return r.재직구분 === '퇴사' ? (v || '') : ''; } }]);
+    var fb = filterBar({ searchKey: 1, searchLabel: '검색(ID·성명·기관)', searchPlaceholder: '예: 홍길동' }, (hasFormer ? [{ key: '재직', label: '재직구분', options: ['재직', '퇴사', '상태변경'] }] : []).concat([
       { key: '이수여부', label: '이수여부', options: ['이수자만', '미이수자만'] },
       { key: '시도', label: '시도', options: uniq(rows, '시도') },
       { key: '직군', label: '직군', options: uniq(rows, '직군') },
@@ -2741,6 +2746,7 @@ table.rtable td.rsum{font-weight:700}
       var q = (fb.sels.__search.value || '').trim().toLowerCase();
       var iv = fb.sels['이수여부'].value, sv = fb.sels['수강'].value, se = fb.sels['선임'].value;
       var wv = hasFormer ? fb.sels['재직'].value : '';
+      if (wv === '상태변경' && iv === '미이수자만') fb.sels['이수여부'].value = iv = '';   // 상태변경은 전원 이수자라 빈 표가 되지 않게
       var filtered = rows.filter(function (r) {
         if (wv && r.재직구분 !== wv) return false;
         if (iv === '이수자만' && !r.이수) return false;
@@ -2824,7 +2830,7 @@ table.rtable td.rsum{font-weight:700}
       { key: '재응시필요', label: '재응시 필요', render: function (v) { return v ? '<span class="pill g">필요</span>' : '<span class="muted">-</span>'; }, exp: function (v) { return v ? '필요' : ''; } }
     ];
     // [ver11] 현원+퇴사자 기준이면 퇴사자도 목록에 나온다(재응시 대상은 아님).
-    if (k.퇴사자 && basisAll()) cols.push({ key: '재직구분', label: '재직구분', render: function (v) { return v === '퇴사' ? '<span class="pill n">퇴사</span>' : '재직'; }, exp: function (v) { return v; } });
+    if ((k.퇴사자 || k.이수후상태변경) && basisAll()) cols.push({ key: '재직구분', label: '재직구분', render: empPill, exp: function (v) { return v; } });
     var chasuOpts = uniq(rows, '차수').sort(function (a, b) { return (+a) - (+b); }).map(function (x) { return x + '차'; });
     var fb = filterBar({ searchKey: 1, searchLabel: '검색(ID·성명·기관)' }, [
       { key: '차수', label: '차수', options: chasuOpts },
@@ -3151,7 +3157,8 @@ table.rtable td.rsum{font-weight:700}
       info.innerHTML = '<b>' + esc(p.성명) + '</b> (' + esc(p.ID) + ') · ' + esc(p.시도) + ' ' + esc(p.시군구) + ' · ' + esc(p.기관명) +
         ' · ' + esc(p.직군) + (p.선임 ? ' <span class="pill g">선임</span>' : '') + ' · ' + esc(p.경력) +
         (p.사유 ? ' · <b>미이수 사유:</b> ' + esc(p.사유) : '') +
-        (p.재직 === false ? ' · <span class="pill n">퇴사(소속 없음)</span> 마지막 소속 확인 ' + esc(p.최종확인 || '미상') : '');
+        (p.재직구분 === '상태변경' ? ' · <span class="pill n">이수 후 상태변경</span> ' + esc(p.변경사유) : '') +
+        (p.재직구분 === '퇴사' ? ' · <span class="pill n">퇴사(소속 없음)</span> 마지막 소속 확인 ' + esc(p.최종확인 || '미상') : '');
       res.appendChild(info);
       if (p.추천과목) note(res, '남은 선택차시를 채우려면: <b>' + esc(p.추천과목) + '</b> <span class="muted">(차시가 큰 과목부터 고른 예시이며, 다른 조합도 가능합니다)</span>');
       if (p.보류후보) note(res, '직군변경 보류 후보 — 당시 직군 <b>' + esc(p.당시직군) + '</b> · 당시 경력 <b>' + esc(p.당시경력) + '</b>' +
