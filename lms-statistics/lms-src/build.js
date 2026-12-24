@@ -8,8 +8,8 @@ const path = require('path');
 
 const SRC = __dirname;
 const ROOT = path.resolve(SRC, '..');
-const VERSION = 'ver13';
-const OUT = path.join(ROOT, 'lms-statistics-v13.html');
+const VERSION = 'ver14';
+const OUT = path.join(ROOT, 'lms-statistics-v14.html');
 
 function read(p) { return fs.readFileSync(path.join(SRC, p), 'utf8'); }
 

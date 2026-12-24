@@ -1,11 +1,11 @@
-# 배움터 직무교육 통계 대시보드 — ver13
+# 배움터 직무교육 통계 대시보드 — ver14
 
 노인맞춤돌봄서비스 종사자 직무교육 이수 현황을 집계하는 **브라우저 단독 실행 도구**입니다.
 배움터 LMS에서 내려받은 엑셀 2종을 올리면 이수율·미이수자·미응시자 등을 자동으로 집계합니다.
 
 | 항목 | 내용 |
 |---|---|
-| 산출물 | `lms-statistics-v13.html` (단일 파일, 약 1.30MB) |
+| 산출물 | `lms-statistics-v14.html` (단일 파일, 약 1.30MB) |
 | 실행 | 파일 더블클릭 (설치·서버·인터넷 불필요) |
 | 권장 브라우저 | Chrome / Edge |
 | 입력 | `.xlsx` · `.xls` · `.csv` |
@@ -56,7 +56,13 @@
 **집계 대상(모수)** = 회원정보에서 `교육대상여부 = Y` · `상태 = 정상` · 시도가 대상 16개 이내 ·
 직군이 생활지원사/전담사회복지사(광역 포함) · 교육구분이 신규자/경력자인 사람.
 
-자세한 계산 규칙은 [`lms-statistics-v13.기능사양서.md`](./lms-statistics-v13.기능사양서.md)를 보세요.
+자세한 계산 규칙은 [`lms-statistics-v14.기능사양서.md`](./lms-statistics-v14.기능사양서.md)를 보세요.
+
+---
+
+## ver13 → ver14 요약
+
+- 기관명에 "테스트"가 들어간 **테스트 기관 계정을 모든 집계에서 제외**합니다. 제외한 수는 요약 탭에 표시됩니다.
 
 ---
 
@@ -160,11 +166,11 @@ ver8 코드 검토에서 확인된 결함 21건을 수정하고 기능 12건을 
 
 ```bash
 cd lms-statistics
-node lms-src/build.js      # lms-src/* → lms-statistics-v13.html
-node lms-src/test/unit.js  # 계산 엔진 단위 검증 (178건)
+node lms-src/build.js      # lms-src/* → lms-statistics-v14.html
+node lms-src/test/unit.js  # 계산 엔진 단위 검증 (183건)
 
 npm i -D playwright        # E2E 는 브라우저가 필요합니다
-node lms-src/test/e2e.js   # 빌드 결과물 브라우저 검증 (129건)
+node lms-src/test/e2e.js   # 빌드 결과물 브라우저 검증 (130건)
 ```
 
 소스 구성은 [`lms-src/README.md`](./lms-src/README.md)를 보세요.

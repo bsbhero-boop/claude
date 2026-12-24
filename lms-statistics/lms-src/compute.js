@@ -1,5 +1,5 @@
 /* =============================================================================
- *  배움터 LMS 직무교육 통계 - 계산 엔진 (compute.js)  ver13
+ *  배움터 LMS 직무교육 통계 - 계산 엔진 (compute.js)  ver14
  *  순수 함수 모듈. 브라우저(window.LMS)·Web Worker·Node 모두에서 동작.
  *  입력: memberRows[], studentRows[]  (각 행은 한글 컬럼명을 key로 갖는 객체)
  *  UI 의존 없음 — 이 파일은 Worker에 그대로 실려 백그라운드에서 실행된다.
@@ -7,7 +7,7 @@
 (function (root) {
   'use strict';
 
-  var VERSION = 'ver13';
+  var VERSION = 'ver14';
 
   // 선택 과목별 차시 (계획서 '교육과목' 기준). 키는 정규화된 과목명.
   var DEFAULT_CHASI = {
@@ -158,6 +158,9 @@
   //  그대로 두면 시도 조건에서 탈락해, 새 명단을 올릴 때마다 이미 이수한 사람이 집계에서 사라진다.
   //  시도가 '비어 있는' 행만 대상으로 하고(중앙 등 다른 값은 그대로 둔다), 가장 늦게 신청한 수강기록의
   //  소속을 쓴다. 현재 소속이 없으므로 재직구분은 퇴사로 둔다. 원본 행은 고치지 않는다.
+  // [ver14] 업체가 시스템 점검용으로 만든 기관(기관명에 '테스트' 포함)의 계정. 시스템 이수현황에도 없으므로 집계하지 않는다.
+  function isTestOrg(m) { return S(m['기관명']).indexOf('테스트') >= 0; }
+
   function noSido(v) { var s = S(v); return s === '' || s === '\\N'; }   // 배움터 .xls 는 빈 값을 \N 으로 내보내기도 한다
   function restoreAffiliation(memberRows, studentRows, cfg) {
     var list = (cfg && cfg.allowedSido) || DEFAULT_SIDO;
@@ -184,6 +187,12 @@
   function analyze(memberRows, studentRows, cfg) {
     cfg = Object.assign({}, DEFAULT_CONFIG, cfg || {});
     memberRows = restoreAffiliation(memberRows, studentRows, cfg);   // [ver12]
+    var testIDs = new Set(), testOrgs = {};   // [ver14] 테스트 기관 계정은 모든 통계에서 뺀다
+    memberRows = memberRows.filter(function (m) {
+      if (!isTestOrg(m)) return true;
+      testIDs.add(S(m['ID'])); testOrgs[S(m['기관명'])] = (testOrgs[S(m['기관명'])] || 0) + 1;
+      return false;
+    });
     var chasi = cfg.chasi || DEFAULT_CHASI;
     var excl = {}; (cfg.excludeStudentStatus || []).forEach(function (s) { excl[s] = 1; });
     var blankScoreAsZero = !!cfg.blankScoreAsZero;
@@ -224,7 +233,7 @@
       var status = S(r['상태']);
       if (excl[status]) { skippedCancel++; continue; }
       var id = S(r['ID']);
-      if (!id) continue;
+      if (!id || testIDs.has(id)) continue;
 
       // 지역 필터 — '회원정보에 없음'과 '시도가 목록 밖'을 구분해 집계한다.
       if (!memberSido.has(id)) {
@@ -552,6 +561,7 @@
       점수미기재제외: blankScoreSkipped,
       // [ver11] 재직·퇴사 구분 — 집계 범위와 무관하게 항상 같은 값
       소속복원대상자: restoredTarget, 소속복원이수자: restoredDone, 이수후상태변경: statusChanged.length,
+      테스트계정제외: testIDs.size,
       집계기준: basisAll ? 'all' : 'current',
       현원대상자: persons.filter(function (p) { return p.기준정의 && p.재직; }).length,
       현원이수자: persons.filter(function (p) { return p.기준정의 && p.재직 && p.이수; }).length,
@@ -577,6 +587,7 @@
       unknownChasi: unknownChasi,
       unknownIDs: unknownIDs,
       statusChanged: statusChanged,
+      testOrgs: testOrgs,
       steps: universeSteps(memberRows, cfg),
       counts: { memberRows: memberRows.length, studentRows: studentRows.length, universe: persons.length }
     };
@@ -593,6 +604,7 @@
     names.push('이수기준 직군·교육구분(생활·전담 × 신규·경력)');
     var cnt = { 재직: names.map(function () { return 0; }), 퇴사: names.map(function () { return 0; }) };
     (memberRows || []).forEach(function (m) {
+      if (isTestOrg(m)) return;   // [ver14]
       var c = cnt[isFormerRow(m) ? '퇴사' : '재직'], i = 0;
       c[i++]++;
       for (var k = 0; k < ufKeys.length; k++) { if (S(m[ufKeys[k]]) !== S(uf[ufKeys[k]])) return; c[i++]++; }

@@ -413,6 +413,8 @@ const tab = (page, label) => page.evaluate(l => {
   rr = await readRate();
   ok('전체로 바꿨다 돌아와도 지정 유지', rr.inputs.join() === '신규자=7~8,경력자=15~21', rr.inputs.join());
 
+  // 알림은 저장이 끝난 뒤 뜨므로 확인 전에 기다린다(최대 5초)
+  const waitDialog = async () => { for (let i = 0; i < 50 && !dialogs.length; i++) await page.waitForTimeout(100); };
   /* ── F-13 회원 명단 구성: 최신 명단 + 퇴사자 (ver11) ───────────────── */
   group('F-13  최신 명단 + 이전 명단 → 퇴사자 구분');
   const MR = (id, ut, gb) => [0, '서울', '강남구', '역삼동', 'O1', '기관A', '사람' + id, id, ut, '', '', '', '', '', '', 'N', 'Y', gb, '정상'];
@@ -447,6 +449,7 @@ const tab = (page, label) => page.evaluate(l => {
   await upload(page, 'fileMemberOld', '합친명단_20260915.csv', roster(['S1', 'S2', 'S3', 'S4', 'Q1', 'Q2']));
   await page.waitForFunction(() => window.__LMS_APP.result && window.__LMS_APP.formerPool.length === 2 && window.__LMS_APP.result.kpi.퇴사자 === 2);
   ok('합친 명단에서 최신 명단에 없는 Q1·Q2만 퇴사자', (await page.evaluate(() => window.__LMS_APP.formerPool.map(r => r.ID).sort().join())) === 'Q1,Q2');
+  await waitDialog();
   ok('반영 결과 알림', dialogs.some(d => /이전 명단 1개를 반영/.test(d)), dialogs.join(' / '));
   ok('현원 기준 KPI: 대상 5 · 이수 3 / 퇴사 대상 2 · 이수 1 / 회원정보 없는 ID는 X9만', (await kp13()) === '5,3,2,1,1', await kp13());
   await tab(page, '요약'); await page.waitForTimeout(400);
@@ -499,6 +502,7 @@ const tab = (page, label) => page.evaluate(l => {
   await upload(page, 'fileMember', '회원명단_20261101.csv', roster(['S1', 'S2', 'S3', 'N1']));   // S4 퇴사
   await page.waitForFunction(() => window.__LMS_APP.memberMeta.기준일 === '2026-11-01' && window.__LMS_APP.formerPool.length === 3);
   ok('직전 명단에서 빠진 S4가 퇴사자로 자동 보관', (await page.evaluate(() => { const r = window.__LMS_APP.formerPool.find(x => x.ID === 'S4'); return r && r.최종확인; })) === '2026-10-01');
+  await waitDialog();
   ok('자동 보관 알림', dialogs.some(d => /최신 명단을 반영했습니다/.test(d)), dialogs.join(' / '));
   await page.waitForFunction(() => window.__LMS_APP.result && window.__LMS_APP.result.kpi.퇴사대상자 === 3);
   ok('현원 대상 4 · 이수 2 / 퇴사 대상 3 · 이수 2', (await kp13()) === '4,2,3,2,1', await kp13());
@@ -506,15 +510,18 @@ const tab = (page, label) => page.evaluate(l => {
   await upload(page, 'fileMember', '회원명단_20261101_수정.csv', roster(['S1', 'S2', 'S3', 'N1', 'S5']));
   await page.waitForFunction(() => window.__LMS_APP.memberMeta.count === 5);
   await page.waitForTimeout(300);
+  await waitDialog();
   ok('같은 날 명단은 교체만(퇴사자 그대로 3)', (await page.evaluate(() => window.__LMS_APP.formerPool.length)) === 3 && dialogs.some(d => /최신 명단을 교체했습니다/.test(d)), dialogs.join(' / '));
   dialogs.length = 0;
   await upload(page, 'fileMember', '회원명단_20260801.csv', roster(['S1', 'Q3']));               // 더 이전 날짜 → 확인 후 이전 명단으로
   await page.waitForFunction(() => window.__LMS_APP.formerPool.length === 4);
+  await waitDialog();
   ok('더 이전 날짜 명단은 확인 후 이전 명단으로(최신 유지)', (await page.evaluate(() => [window.__LMS_APP.memberMeta.기준일, window.__LMS_APP.memberMeta.count].join())) === '2026-11-01,5' && /기준일\(2026-08-01\)이 지금 최신 명단/.test(dialogs[0] || ''), dialogs.join(' / '));
   dialogs.length = 0;
   await upload(page, 'fileMember', '회원명단_20261201.csv', roster(['S1', 'S2', 'S3', 'N1', 'S5', 'Q2']));   // Q2 복귀
   await page.waitForFunction(() => window.__LMS_APP.memberMeta.기준일 === '2026-12-01');
   await page.waitForTimeout(300);
+  await waitDialog();
   ok('퇴사자였던 Q2가 다시 나타나면 재직으로 복귀', (await page.evaluate(() => window.__LMS_APP.formerPool.map(r => r.ID).sort().join())) === 'Q1,Q3,S4' && dialogs.some(d => /최신 명단을 반영했습니다/.test(d)), await page.evaluate(() => window.__LMS_APP.formerPool.map(r => r.ID).sort().join()));
 
   group('F-13  저장 · 이전 버전 저장분 이전');
@@ -537,7 +544,7 @@ const tab = (page, label) => page.evaluate(l => {
   dialogs.length = 0;
   await upload(page, 'fileMember', 'export.csv', roster(['S1', 'S2', 'S3', 'S4', 'N1']));       // 파일명에 날짜 없음 → 수정일
   await page.waitForFunction(() => !window.__LMS_APP.memberMeta.legacy && window.__LMS_APP.formerPool.length === 2);
-  for (let i = 0; i < 50 && !dialogs.length; i++) await page.waitForTimeout(100);   // 알림은 저장이 끝난 뒤 뜬다
+  await waitDialog();
   ok('최신 명단을 올리면 저장돼 있던 합친 명단에서 Q1·Q2를 퇴사자로 자동 분류', (await page.evaluate(() => window.__LMS_APP.formerPool.map(r => r.ID + ':' + (r.최종확인 || '미상')).sort().join())) === 'Q1:미상,Q2:미상' && dialogs.some(d => /최신 명단을 반영했습니다/.test(d)), dialogs.join(' / '));
   await page.waitForFunction(() => window.__LMS_APP.result && window.__LMS_APP.result.kpi.퇴사자 === 2);
   ok('이전 후 현원 KPI(대상 5 · 이수 3)', (await kp13()) === '5,3,2,1,1', await kp13());
@@ -575,6 +582,15 @@ const tab = (page, label) => page.evaluate(l => {
   await page.evaluate(() => [...document.querySelectorAll('.basisbar .seg')].find(b => b.dataset.basis === 'current').click());
   await page.waitForFunction(() => window.__LMS_APP.result && window.__LMS_APP.result.kpi.집계기준 === 'current');
   ok('현원 기준이면 S1·S4 모두 제외', (await kp15()) === '1,1,1,1,1', await kp15());
+
+  group('F-17  테스트 기관 계정 제외 (ver14)');
+  await page.evaluate(() => { delete window.__LMS_APP.config.basis; });
+  await upload(page, 'fileMember', '회원명단_20261215.csv', csv(MH, ['S1', 'S2', 'S4'].map((id, i) => {
+    const r = MR(id, P13[id][0], P13[id][1]); r[0] = i + 1; if (id === 'S4') r[5] = '[JW]테스트_수행기관'; return r;
+  })));
+  await page.waitForFunction(() => window.__LMS_APP.result && window.__LMS_APP.result.kpi.테스트계정제외 === 1);
+  await tab(page, '요약'); await page.waitForTimeout(400);
+  ok('S4(테스트 기관) 제외 + 요약 안내', await page.evaluate(() => { const k = window.__LMS_APP.result.kpi; return k.대상자 === 2 && k.이수자 === 2 && /테스트 기관 계정 1개/.test(document.getElementById('content').textContent); }), await kp15());
 
   group('D-15  원데이터 HTML 주입 방어');
   const memX = csv(MH, [[1, '서울', '강남구', '동', 'O1', '<img src=x onerror="window.__X1=1">', '<img src=x onerror="window.__X2=1">', 'W1', '생활지원사', '', '', '', '', '', '', 'N', 'Y', '신규자', '정상']]);
