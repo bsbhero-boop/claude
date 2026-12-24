@@ -1,5 +1,5 @@
 /* =============================================================================
- *  배움터 LMS 직무교육 통계 - 계산 엔진 (compute.js)  ver11
+ *  배움터 LMS 직무교육 통계 - 계산 엔진 (compute.js)  ver12
  *  순수 함수 모듈. 브라우저(window.LMS)·Web Worker·Node 모두에서 동작.
  *  입력: memberRows[], studentRows[]  (각 행은 한글 컬럼명을 key로 갖는 객체)
  *  UI 의존 없음 — 이 파일은 Worker에 그대로 실려 백그라운드에서 실행된다.
@@ -7,7 +7,7 @@
 (function (root) {
   'use strict';
 
-  var VERSION = 'ver11';
+  var VERSION = 'ver12';
 
   // 선택 과목별 차시 (계획서 '교육과목' 기준). 키는 정규화된 과목명.
   var DEFAULT_CHASI = {
@@ -153,9 +153,37 @@
   function isFormerRow(m) { return S(m && m['재직구분']) === '퇴사'; }
   function countTrue(map) { var n = 0; map.forEach(function (v) { if (v) n++; }); return n; }
 
+  // [ver12] 소속이 지워진 사람의 시도·기관을 수강기록에서 되살린다.
+  //  배움터는 퇴사자를 명단에서 빼지 않고 시도·기관 칸만 비운다(교육대상여부=Y·상태=정상은 그대로).
+  //  그대로 두면 시도 조건에서 탈락해, 새 명단을 올릴 때마다 이미 이수한 사람이 집계에서 사라진다.
+  //  시도가 '비어 있는' 행만 대상으로 하고(중앙 등 다른 값은 그대로 둔다), 가장 늦게 신청한 수강기록의
+  //  소속을 쓴다. 현재 소속이 없으므로 재직구분은 퇴사로 둔다. 원본 행은 고치지 않는다.
+  function noSido(v) { var s = S(v); return s === '' || s === '\\N'; }   // 배움터 .xls 는 빈 값을 \N 으로 내보내기도 한다
+  function restoreAffiliation(memberRows, studentRows, cfg) {
+    var list = (cfg && cfg.allowedSido) || DEFAULT_SIDO;
+    var allowed = list.length ? new Set(list.map(S)) : null, blank = new Map();
+    (memberRows || []).forEach(function (m) { var id = S(m['ID']); if (id && noSido(m['시도'])) blank.set(id, null); });
+    if (!blank.size) return memberRows;
+    (studentRows || []).forEach(function (r) {
+      var id = S(r['ID']);
+      if (!blank.has(id) || noSido(r['시도']) || (allowed && !allowed.has(S(r['시도'])))) return;
+      var d = normDate(r['교육신청일']) || normDate(r['수료일']), c = blank.get(id);
+      if (!c || d > c.d) blank.set(id, { d: d, r: r });
+    });
+    return memberRows.map(function (m) {
+      var c = noSido(m['시도']) ? blank.get(S(m['ID'])) : null;
+      if (!c) return m;
+      return Object.assign({}, m, {
+        시도: S(c.r['시도']), 시군구: S(c.r['시군구']), 기관코드: S(c.r['기관코드']), 기관명: S(c.r['기관명']),
+        재직구분: '퇴사', 소속복원: 'Y', 최종확인: S(m['최종확인']) || (c.d ? c.d + '(수강기록)' : '')
+      });
+    });
+  }
+
   /* ---- 메인 분석 함수 ---------------------------------------------------- */
   function analyze(memberRows, studentRows, cfg) {
     cfg = Object.assign({}, DEFAULT_CONFIG, cfg || {});
+    memberRows = restoreAffiliation(memberRows, studentRows, cfg);   // [ver12]
     var chasi = cfg.chasi || DEFAULT_CHASI;
     var excl = {}; (cfg.excludeStudentStatus || []).forEach(function (s) { excl[s] = 1; });
     var blankScoreAsZero = !!cfg.blankScoreAsZero;
@@ -165,7 +193,7 @@
     var memberSido = new Map(), memberName = new Map();
     // [ver11] 퇴사자(최신 명단에 없고 이전 명단에만 있는 사람) 구분. 재직구분 열이 없으면 전원 재직(이전 버전과 같음).
     var memberFormer = new Map();
-    var basisAll = cfg.basis === 'all';   // 'current'(기본) = 현원만 집계, 'all' = 현원+퇴사자
+    var basisAll = cfg.basis !== 'current';   // [ver12] 'all'(기본) = 현원+퇴사자, 'current' = 현원만 집계
     for (var msi = 0; msi < memberRows.length; msi++) {
       var mid0 = S(memberRows[msi]['ID']);
       memberSido.set(mid0, S(memberRows[msi]['시도']));
@@ -264,15 +292,34 @@
     var ufKeys = Object.keys(uf);
     function passBase(m) { for (var k = 0; k < ufKeys.length; k++) { if (S(m[ufKeys[k]]) !== S(uf[ufKeys[k]])) return false; } return true; }
 
+    // [ver12] 조용히 빠지지 않도록, 교육 요건을 다 채운 사람이 명단 상태 때문에 제외되면 사유와 함께 남긴다.
+    function noteDoneExcluded(m) {
+      var id = S(m['ID']), o = perID.get(id), dir = normDirect(m['사용자유형']), career = S(m['교육구분']);
+      if (!o || !o.pil.has(career + '|' + dir)) return;
+      if (career === '경력자') {
+        var sum = 0, need = cfg.thresholds[dir] || 0;
+        if (isSenior(m['선임여부']) && dir === '생활지원사' && cfg.seniorThreshold != null && cfg.seniorThreshold !== '') need = +cfg.seniorThreshold || 0;
+        o.selDone.forEach(function (s) { sum += (chasi[s] || 0); });
+        if (sum < need) return;
+      }
+      var why = ufKeys.filter(function (k) { return S(m[k]) !== S(uf[k]); }).map(function (k) { return k + '=' + (S(m[k]) || '빈칸'); });
+      doneExcluded.push({
+        ID: id, 성명: S(m['성명']), 시도: S(m['시도']), 시군구: S(m['시군구']), 기관코드: S(m['기관코드']), 기관명: S(m['기관명']),
+        직군: S(m['사용자유형']), 경력: career, 상태: S(m['상태']), 교육대상여부: S(m['교육대상여부']), 제외사유: why.join(' · ')
+      });
+    }
+
     var persons = [];
     var notFoundInStudent = 0;  // 대상자인데 수강기록 전혀 없음
     var regionExcluded = 0;     // 교육대상이나 시도가 16개 외라서 제외된 인원
+    var restoredTarget = 0, restoredDone = 0;   // [ver12] 소속을 수강기록으로 되살린 대상자·이수자
+    var doneExcluded = [];      // [ver12] 이수 요건을 채웠지만 명단의 상태·교육대상여부 때문에 집계에서 빠진 사람
     var doneWithoutRound = 0;   // [ver9] 이수자인데 차수를 확인할 수 없는 인원(D-06)
 
     for (var j = 0; j < memberRows.length; j++) {
       var m = memberRows[j];
       var former = isFormerRow(m), scoped = basisAll || !former;
-      if (!passBase(m)) continue;
+      if (!passBase(m)) { if (scoped) noteDoneExcluded(m); continue; }
       if (allowed && !allowed.has(S(m['시도']))) { if (scoped) regionExcluded++; continue; }
       var mid = S(m['ID']);
       var ut = S(m['사용자유형']);
@@ -322,6 +369,7 @@
         else if (!pilDone) reason = '필수 미수료';
         else if (selSum < need) reason = '선택 ' + selSum + '/' + need + '차시';
       }
+      if (hasRule && S(m['소속복원']) === 'Y') { restoredTarget++; if (이수) restoredDone++; }
       var approveWould = hasRule && (career === '신규자' ? true : (selSum >= need));
 
       // 필수과정 수료 차수/이수일자.
@@ -507,6 +555,7 @@
       차수없는이수자: doneWithoutRound,
       점수미기재제외: blankScoreSkipped,
       // [ver11] 재직·퇴사 구분 — 집계 범위와 무관하게 항상 같은 값
+      소속복원대상자: restoredTarget, 소속복원이수자: restoredDone, 이수후제외: doneExcluded.length,
       집계기준: basisAll ? 'all' : 'current',
       현원대상자: persons.filter(function (p) { return p.기준정의 && p.재직; }).length,
       현원이수자: persons.filter(function (p) { return p.기준정의 && p.재직 && p.이수; }).length,
@@ -531,6 +580,7 @@
       examNoShowRows: examNoShowRows,
       unknownChasi: unknownChasi,
       unknownIDs: unknownIDs,
+      doneExcluded: doneExcluded,
       steps: universeSteps(memberRows, cfg),
       counts: { memberRows: memberRows.length, studentRows: studentRows.length, universe: persons.length }
     };
@@ -597,6 +647,7 @@
    * 인식되지 않은 값은 조용히 넘어가지 않고 전부 여기서 드러난다. */
   function diagnose(memberRows, studentRows, cfg) {
     cfg = Object.assign({}, DEFAULT_CONFIG, cfg || {});
+    memberRows = restoreAffiliation(memberRows, studentRows, cfg);   // [ver12] 집계와 같은 명단으로 점검한다
     var allowed = new Set((cfg.allowedSido || []).map(S));
     var chasi = cfg.chasi || DEFAULT_CHASI;
     var out = { member: null, student: null, issues: [] };
@@ -819,6 +870,7 @@
   }
 
   /* ---- [ver11] 회원 명단 구성: 최신 명단 + 퇴사자(이전 명단) ---------------
+   * ※ 실제로 명단에서 빠지는 퇴사자는 일부이고, 대부분은 소속만 지워진 채 남는다 → restoreAffiliation(ver12)
    * 배움터 회원명단은 '받은 시점의 재직자'만 담겨 퇴사자가 빠진다. 퇴사자의 수강기록을 살리려고
    * 이전 명단을 엑셀로 합쳐 쓰던 일을 도구가 대신한다.
    *  · 최신 명단에 있는 사람 = 재직. 판정에는 항상 최신 명단의 정보를 쓴다.
@@ -914,7 +966,7 @@
     ROUND_GROUPS: ROUND_GROUPS, parseRoundSpec: parseRoundSpec, formatRounds: formatRounds,
     roundsWithDone: roundsWithDone, maxRoundByCareer: maxRoundByCareer, roundTable: roundTable,
     rosterDate: rosterDate, compareRosterDate: compareRosterDate, applyLatestRoster: applyLatestRoster,
-    addFormerRoster: addFormerRoster, combineRoster: combineRoster, universeSteps: universeSteps, isFormerRow: isFormerRow
+    addFormerRoster: addFormerRoster, combineRoster: combineRoster, universeSteps: universeSteps, restoreAffiliation: restoreAffiliation, isFormerRow: isFormerRow
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = API;
   root.LMS = API;

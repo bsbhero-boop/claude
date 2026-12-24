@@ -434,7 +434,7 @@ const tab = (page, label) => page.evaluate(l => {
   await page.evaluate(() => { [...document.querySelectorAll('#content .btn')].find(b => b.textContent === '수강데이터 비우기').click(); });
   await page.waitForFunction(() => window.__LMS_APP.studentCount === 0);
   ok('최신 명단 전에는 이전 명단 추가 버튼 비활성', await page.evaluate(() => document.getElementById('btnMemberOld').disabled));
-  await page.evaluate(() => { window.__LMS_APP.config.roundTable = { mode: 'same', same: null, 신규자: null, 경력자: null }; });   // F-12 의 지정값과 무관하게
+  await page.evaluate(() => { window.__LMS_APP.config.roundTable = { mode: 'same', same: null, 신규자: null, 경력자: null }; window.__LMS_APP.config.basis = 'current'; });   // F-12 의 지정값과 무관하게, 현원 기준부터
   dialogs.length = 0;
   await upload(page, 'fileMember', '회원명단_20261001.csv', roster(['S1', 'S2', 'S3', 'S4', 'N1']));
   await page.waitForFunction(() => window.__LMS_APP.memberMeta && window.__LMS_APP.memberMeta.기준일 === '2026-10-01');
@@ -456,8 +456,8 @@ const tab = (page, label) => page.evaluate(l => {
     status: document.getElementById('statusbar').textContent.replace(/\s+/g, ' '),
     line: document.getElementById('rosterLine').textContent.replace(/\s+/g, ' ')
   }));
-  ok('요약에 집계 대상 선택(현원 기본)', sum13.segs === '현원(최신 명단)*|현원 + 퇴사자', sum13.segs);
-  ok('KPI에 (현원) 표기와 퇴사자 카드', /교육대상자\(현원\)/.test(sum13.kpis) && /퇴사자\(명단 제외\)/.test(sum13.kpis), sum13.kpis);
+  ok('요약에 집계 대상 선택(현원)', sum13.segs === '현원(최신 명단)*|현원 + 퇴사자', sum13.segs);
+  ok('KPI에 (현원) 표기와 퇴사자 카드', /교육대상자\(현원\)/.test(sum13.kpis) && /퇴사자\(소속 없음\)/.test(sum13.kpis), sum13.kpis);
   ok('상태바·업로드 영역에 퇴사자 수', /퇴사자 2명/.test(sum13.status) && /최신 명단 2026-10-01 · 5명 · 퇴사자 2명/.test(sum13.line), sum13.line);
   rt = await readRT();
   ok('차수별 이수현황표(현원): 7차 신규생활 1 + 퇴사자 안내', rt.rows[0] === '7차|1|0|0|0|1' && /퇴사자 1명/.test(rt.notes), rt.rows[0] + ' / ' + rt.notes.slice(0, 200));
@@ -545,6 +545,26 @@ const tab = (page, label) => page.evaluate(l => {
   await page.evaluate(() => { [...document.querySelectorAll('#content .btn')].find(b => b.textContent === '저장된 회원정보 삭제').click(); });
   await page.waitForFunction(() => !window.__LMS_APP.members && window.__LMS_APP.formerPool.length === 0);
   ok('회원정보 삭제 시 이전 명단(퇴사자)도 함께 삭제', true);
+
+  group('F-15  새 명단에서 소속만 지워진 이수자 (ver12)');
+  await page.evaluate(() => { delete window.__LMS_APP.config.basis; });                         // 기본값(현원 + 퇴사자)으로
+  const kp15 = () => page.evaluate(() => { const k = window.__LMS_APP.result.kpi; return [k.대상자, k.이수자, k.소속복원대상자, k.소속복원이수자, k.이수후제외].join(); });
+  await upload(page, 'fileMember', '회원명단_20261006.csv', roster(['S1', 'S2', 'S4']));
+  await page.waitForFunction(() => window.__LMS_APP.result && window.__LMS_APP.result.kpi.대상자 === 3);
+  ok('바뀌기 전: 대상 3 · 이수 3', (await kp15()) === '3,3,0,0,0', await kp15());
+  await upload(page, 'fileMember', '회원명단_20261201.csv', csv(MH, ['S1', 'S2', 'S4'].map((id, i) => {
+    const r = MR(id, P13[id][0], P13[id][1]); r[0] = i + 1;
+    if (id === 'S1') r[1] = r[2] = r[3] = r[4] = r[5] = '';                                       // 퇴사 → 소속만 비워짐
+    if (id === 'S4') r[18] = '휴면';
+    return r;
+  })));
+  await page.waitForFunction(() => window.__LMS_APP.result && window.__LMS_APP.result.kpi.소속복원대상자 === 1);
+  ok('소속이 지워진 S1은 계속 이수자, 휴면 S4는 사유와 함께 분리', (await kp15()) === '2,2,1,1,1', await kp15());
+  await tab(page, '요약'); await page.waitForTimeout(400);
+  const n15 = await page.evaluate(() => [...document.querySelectorAll('#content .note')].map(n => n.textContent).join(' ') + [...document.querySelectorAll('.basisbar .seg.on')].map(b => b.textContent).join());
+  ok('요약 안내 + 기본 집계 대상 = 현원 + 퇴사자', /비어 있는 교육대상자 1명\(이수 1명\)/.test(n15) && /집계에서 빠진 사람: 1명/.test(n15) && /현원 \+ 퇴사자$/.test(n15), n15);
+  await tab(page, '데이터 점검'); await page.waitForTimeout(400);
+  ok('이수했지만 빠진 사람 명단에 S4와 사유', await page.evaluate(() => /상태=휴면.*S4/.test(document.getElementById('doneExcludedCard').textContent)));
 
   group('D-15  원데이터 HTML 주입 방어');
   const memX = csv(MH, [[1, '서울', '강남구', '동', 'O1', '<img src=x onerror="window.__X1=1">', '<img src=x onerror="window.__X2=1">', 'W1', '생활지원사', '', '', '', '', '', '', 'N', 'Y', '신규자', '정상']]);
